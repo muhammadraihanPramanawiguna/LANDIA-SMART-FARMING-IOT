@@ -21,6 +21,7 @@ static const char* KEY_LAST_SESSION_COST = "session_cost";
 static const char* KEY_SESSION_ACTIVE = "session_active";
 static const char* KEY_SESSION_START_L = "session_start";
 static const char* KEY_SCHEDULE_HANDLED_DATE = "sched_done_date";
+static const char* KEY_SCHEDULE_HANDLED_MINUTE = "sched_done_min";
 
 static Preferences irrigationPreferences;
 
@@ -81,7 +82,7 @@ static bool flowStartupLogPrinted = false;
 
 static bool scheduleHandledToday = false;
 static long lastScheduleDateKey = -1;
-static bool previousSessionInterrupted = false;
+static int lastScheduleMinute = -1;
 
 // =====================================================
 // LOW WATER LOG CONTROL
@@ -173,15 +174,61 @@ static long getDateKey(const RTCData& rtc) {
         rtc.day;
 }
 
-// Simpan tanggal jadwal yang sudah selesai/di-skip agar reboot
-// tidak memicu penyiraman kedua pada hari yang sama.
-static void persistScheduleHandledDate(long dateKey) {
-    if (irrigationStorageReady) {
-        irrigationPreferences.putLong(
-            KEY_SCHEDULE_HANDLED_DATE,
-            dateKey
-        );
+// Identitas jadwal = tanggal RTC + menit jadwal dari config.h.
+// Perubahan jam/minute jadwal memungkinkan percobaan baru pada hari yang sama.
+static int getConfiguredScheduleMinute() {
+    return (IRRIGATION_SCHEDULE_HOUR * 60) + IRRIGATION_SCHEDULE_MINUTE;
+}
+
+static bool isCurrentScheduleHandled(long dateKey) {
+    if (!irrigationStorageReady) {
+        return false;
     }
+
+    const long handledDate = irrigationPreferences.getLong(
+        KEY_SCHEDULE_HANDLED_DATE,
+        -1
+    );
+
+    const int handledMinute = irrigationPreferences.getInt(
+        KEY_SCHEDULE_HANDLED_MINUTE,
+        -1
+    );
+
+    return
+        handledDate == dateKey &&
+        handledMinute == getConfiguredScheduleMinute();
+}
+
+static void persistScheduleHandled(long dateKey, int scheduleMinute) {
+    if (!irrigationStorageReady) {
+        return;
+    }
+
+    irrigationPreferences.putLong(
+        KEY_SCHEDULE_HANDLED_DATE,
+        dateKey
+    );
+
+    irrigationPreferences.putInt(
+        KEY_SCHEDULE_HANDLED_MINUTE,
+        scheduleMinute
+    );
+}
+
+static void markCurrentScheduleHandled(const RTCData& rtc) {
+    if (!rtc.valid) {
+        return;
+    }
+
+    const long dateKey = getDateKey(rtc);
+    const int scheduleMinute = getConfiguredScheduleMinute();
+
+    scheduleHandledToday = true;
+    lastScheduleDateKey = dateKey;
+    lastScheduleMinute = scheduleMinute;
+
+    persistScheduleHandled(dateKey, scheduleMinute);
 }
 
 // =====================================================
@@ -458,7 +505,7 @@ flowStartupLogPrinted = false;
 
     scheduleHandledToday = false;
     lastScheduleDateKey = -1;
-    previousSessionInterrupted = false;
+    lastScheduleMinute = -1;
 
     lowWaterLogged = false;
 
@@ -492,8 +539,9 @@ flowStartupLogPrinted = false;
                 0.0f
             );
 
-        // A previous active session means ESP32
-        // restarted before the session completed.
+        // Jika sesi sebelumnya aktif saat restart, relay tetap OFF.
+        // Schedule identity sudah disimpan sebelum relay ON, sehingga
+        // schedule yang sama tidak akan otomatis mengulang setelah reboot.
         const bool previousSessionActive =
             irrigationPreferences.getBool(
                 KEY_SESSION_ACTIVE,
@@ -501,20 +549,6 @@ flowStartupLogPrinted = false;
             );
 
         if (previousSessionActive) {
-
-            previousSessionInterrupted = true;
-
-            const float previousStartLitres =
-                irrigationPreferences.getFloat(
-                    KEY_SESSION_START_L,
-                    0.0f
-                );
-
-            // Flow meter total is restored separately
-            // by flowInit(). Its current value is not
-            // available yet in irrigationInit().
-            // Therefore, do not fabricate session usage.
-
             lastSessionLitres = 0.0f;
             lastSessionCost = 0.0f;
 
@@ -533,12 +567,9 @@ flowStartupLogPrinted = false;
                 false
             );
 
-            (void)previousStartLitres;
-
             Serial.println(
-                "[IRRIGATION] Previous session interrupted by restart"
+                "[IRRIGATION] Previous session interrupted by restart; same schedule is guarded"
             );
-
         }
 
         dailyDateKey =
@@ -590,9 +621,11 @@ flowStartupLogPrinted = false;
         "[IRRIGATION] Pump state: OFF"
     );
 
-    Serial.println(
-        "[IRRIGATION] Soil target: 85%"
+    Serial.print(
+        "[IRRIGATION] Scheduled irrigation target: "
     );
+    Serial.print(SOIL_IRRIGATION_STOP_PERCENT, 1);
+    Serial.println("% (soil below target starts watering)");
 
     Serial.println(
         "[IRRIGATION] Automatic irrigation enabled"
@@ -623,37 +656,22 @@ void irrigationNotifyTimeCorrection(
     const long correctedDateKey =
         getDateKey(rtc);
 
-    const bool sameDate =
-        correctedDateKey == lastScheduleDateKey;
+    const int configuredMinute = getConfiguredScheduleMinute();
+    const bool sameDateAndSchedule =
+        correctedDateKey == lastScheduleDateKey &&
+        configuredMinute == lastScheduleMinute;
 
-    if (!sameDate) {
+    if (!sameDateAndSchedule) {
+        lastScheduleDateKey = correctedDateKey;
+        lastScheduleMinute = configuredMinute;
+        scheduleHandledToday = isCurrentScheduleHandled(correctedDateKey);
 
-        lastScheduleDateKey =
-            correctedDateKey;
-
-        const long persistedHandledDate =
-            irrigationStorageReady
-                ? irrigationPreferences.getLong(
-                    KEY_SCHEDULE_HANDLED_DATE,
-                    -1
-                )
-                : -1;
-
-        scheduleHandledToday =
-            (persistedHandledDate == correctedDateKey);
-
-        if (previousSessionInterrupted) {
-            scheduleHandledToday = true;
-            persistScheduleHandledDate(correctedDateKey);
-            previousSessionInterrupted = false;
-        }
-
-        // Jangan mengubah state sesi yang sedang berjalan.
-        // Koreksi tanggal hanya mereset status jadwal.
+        // Koreksi waktu / perubahan jadwal tidak mengganggu sesi aktif.
         if (!irrigationActive) {
-            irrigationState = IRRIGATION_IDLE;
+            irrigationState = scheduleHandledToday
+                ? IRRIGATION_SKIPPED
+                : IRRIGATION_IDLE;
         }
-
     }
 
     Serial.println(
@@ -672,13 +690,13 @@ void irrigationNotifyTimeCorrection(
     if (scheduleHandledToday) {
 
         Serial.println(
-            "[IRRIGATION] Today's schedule already handled"
+            "[IRRIGATION] Current schedule (date + configured time) already handled"
         );
 
     } else {
 
         Serial.println(
-            "[IRRIGATION] Schedule remains available"
+            "[IRRIGATION] Current schedule identity remains available"
         );
 
     }
@@ -699,30 +717,19 @@ static bool isWithinScheduleWindow(
     const long currentDateKey =
         getDateKey(rtc);
 
-    if (currentDateKey != lastScheduleDateKey) {
+    const int configuredScheduleMinute = getConfiguredScheduleMinute();
 
-        lastScheduleDateKey =
-            currentDateKey;
+    if (
+        currentDateKey != lastScheduleDateKey ||
+        configuredScheduleMinute != lastScheduleMinute
+    ) {
+        lastScheduleDateKey = currentDateKey;
+        lastScheduleMinute = configuredScheduleMinute;
 
-        const long persistedHandledDate =
-            irrigationStorageReady
-                ? irrigationPreferences.getLong(
-                    KEY_SCHEDULE_HANDLED_DATE,
-                    -1
-                )
-                : -1;
-
-        scheduleHandledToday =
-            (persistedHandledDate == currentDateKey);
-
-        // Jika reboot memutus sesi pompa, jangan otomatis mulai
-        // sesi kedua pada hari itu: kondisi tanah/air saat restart
-        // belum tentu sama dengan kondisi sebelum reboot.
-        if (previousSessionInterrupted) {
-            scheduleHandledToday = true;
-            persistScheduleHandledDate(currentDateKey);
-            previousSessionInterrupted = false;
-        }
+        // Guard berdasarkan tanggal + waktu schedule, bukan tanggal saja.
+        // Mengubah jadwal di config.h (dan upload firmware) membuka
+        // schedule identity baru untuk percobaan pada hari yang sama.
+        scheduleHandledToday = isCurrentScheduleHandled(currentDateKey);
 
         lowWaterLogged = false;
 
@@ -732,10 +739,13 @@ static bool isWithinScheduleWindow(
                 : IRRIGATION_IDLE;
         }
 
-        Serial.println(
-            "[IRRIGATION] New day - Schedule reset"
+        Serial.printf(
+            "[IRRIGATION] Schedule identity loaded: %04ld / %02d:%02d | handled=%s\n",
+            currentDateKey,
+            IRRIGATION_SCHEDULE_HOUR,
+            IRRIGATION_SCHEDULE_MINUTE,
+            scheduleHandledToday ? "YES" : "NO"
         );
-
     }
 
     const int currentMinutes =
@@ -762,7 +772,7 @@ static bool isWithinScheduleWindow(
     }
 
     scheduleHandledToday = true;
-    persistScheduleHandledDate(currentDateKey);
+    persistScheduleHandled(currentDateKey, configuredScheduleMinute);
 
     irrigationState = IRRIGATION_SKIPPED;
 
@@ -794,6 +804,10 @@ static void startIrrigation(
 
         return;
     }
+
+    // Persist schedule identity BEFORE pump activation.
+    // This prevents automatic restart of the same schedule after power loss.
+    markCurrentScheduleHandled(rtc);
 
     irrigationStartLitres =
         getSafeFlowTotal(flow);
@@ -908,11 +922,11 @@ static void stopIrrigation(
 
     irrigationState = finalState;
 
-    if (finalState != IRRIGATION_LOW_WATER) {
-        scheduleHandledToday = true;
-        if (rtc.valid) {
-            persistScheduleHandledDate(getDateKey(rtc));
-        }
+    // Schedule identity was marked before pump ON. Keep it handled after
+    // completion/failure. LOW_WATER can only be reached before a pump session
+    // starts in the current controller flow, so it remains retryable in-window.
+    if (rtc.valid && finalState != IRRIGATION_LOW_WATER) {
+        markCurrentScheduleHandled(rtc);
     }
 
     // -------------------------------------------------
@@ -1263,22 +1277,24 @@ void irrigationUpdate(
     }
 
     // =================================================
-    // SOIL ALREADY AT TARGET
+    // SOIL TARGET ALREADY REACHED: SKIP
     // =================================================
+    // Scheduled irrigation starts whenever soil moisture is below
+    // the configured STOP target. START_PERCENT is not used as a
+    // blocking threshold for this schedule-based watering policy.
 
     if (
         soil.moisturePercent >=
         SOIL_IRRIGATION_STOP_PERCENT
     ) {
 
-        scheduleHandledToday = true;
-        persistScheduleHandledDate(getDateKey(rtc));
+        markCurrentScheduleHandled(rtc);
 
         irrigationState =
             IRRIGATION_SKIPPED;
 
         Serial.print(
-            "[IRRIGATION] Soil already at target: "
+            "[IRRIGATION] Soil target already reached: "
         );
 
         Serial.print(
@@ -1286,7 +1302,9 @@ void irrigationUpdate(
             1
         );
 
-        Serial.println("% -> SKIP");
+        Serial.print("% (target ");
+        Serial.print(SOIL_IRRIGATION_STOP_PERCENT, 1);
+        Serial.println("%) -> SKIP");
 
         return;
     }
@@ -1349,8 +1367,10 @@ void irrigationUpdate(
     }
 
     // =================================================
-    // START IRRIGATION
+    // START IRRIGATION BELOW STOP TARGET
     // =================================================
+    // Any soil moisture below STOP_PERCENT requires watering
+    // when the schedule window is active and safety checks pass.
 
     if (
         soil.moisturePercent <
@@ -1480,9 +1500,12 @@ void irrigationEmergencyStop() {
         irrigationState =
             IRRIGATION_TIMEOUT;
 
-        scheduleHandledToday = true;
-        if (lastScheduleDateKey >= 0) {
-            persistScheduleHandledDate(lastScheduleDateKey);
+        if (lastScheduleDateKey >= 0 && lastScheduleMinute >= 0) {
+            scheduleHandledToday = true;
+            persistScheduleHandled(
+                lastScheduleDateKey,
+                lastScheduleMinute
+            );
         }
 
         if (irrigationStorageReady) {

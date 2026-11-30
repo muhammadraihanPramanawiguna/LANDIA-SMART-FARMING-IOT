@@ -75,8 +75,8 @@
 // Penyiraman hanya boleh dimulai ketika jadwal tiba.
 // Jadwal menggunakan waktu RTC lokal (WIB).
 
-#define IRRIGATION_SCHEDULE_HOUR 9
-#define IRRIGATION_SCHEDULE_MINUTE 0
+#define IRRIGATION_SCHEDULE_HOUR 23
+#define IRRIGATION_SCHEDULE_MINUTE 4
 
 // Toleransi waktu eksekusi jadwal.
 // Controller harus memastikan jadwal tidak dieksekusi
