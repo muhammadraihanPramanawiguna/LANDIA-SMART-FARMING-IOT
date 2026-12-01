@@ -9,6 +9,17 @@
 #include <stdlib.h>
 
 // ============================================================
+// LITTLEFS RECOVERY CONFIGURATION
+// ============================================================
+
+// 1 = Format LittleFS jika mount gagal (RECOVERY SEMENTARA)
+// 0 = Mode normal, tidak melakukan format otomatis
+//
+// PENTING:
+// Setelah recovery berhasil, ubah menjadi 0 dan upload ulang.
+
+#define LITTLEFS_RECOVERY_FORMAT 0
+// ============================================================
 // LANDIA FARM - OFFLINE STORAGE V3
 //
 // Strategy:
@@ -86,6 +97,10 @@ const char* tempPath(bool isEvent) {
 
 const char* backupPath(bool isEvent) {
     return isEvent ? EVENT_BACKUP : TELEMETRY_BACKUP;
+}
+
+const char* queueName(bool isEvent) {
+    return isEvent ? "EVENT" : "TELEMETRY";
 }
 
 // ------------------------------------------------------------
@@ -384,23 +399,26 @@ bool appendRecord(
     File file = LittleFS.open(path, "a");
 
     if (!file) {
-        Serial.println(
-            "[OFFLINE] ERROR: gagal membuka file antrean."
+        Serial.printf(
+            "[OFFLINE] ERROR: gagal membuka file append: %s\n",
+            path
         );
-
         return false;
     }
 
+    size_t expected = serialized.length();
     size_t written = file.print(serialized);
 
     file.flush();
     file.close();
 
-    if (written != serialized.length()) {
-        Serial.println(
-            "[OFFLINE] ERROR: penulisan record tidak lengkap."
+    if (written != expected) {
+        Serial.printf(
+            "[OFFLINE] ERROR: append tidak lengkap (%u/%u bytes) pada %s.\n",
+            (unsigned int)written,
+            (unsigned int)expected,
+            path
         );
-
         return false;
     }
 
@@ -672,6 +690,8 @@ bool validateQueueFile(const char* path, bool isEvent) {
 // ------------------------------------------------------------
 
 bool recoverQueueFiles(bool isEvent) {
+    Serial.printf("[OFFLINE] Recovery %s dimulai.\n", queueName(isEvent));
+
     const char* path = queuePath(isEvent);
     const char* temp = tempPath(isEvent);
     const char* backup = backupPath(isEvent);
@@ -758,6 +778,7 @@ bool recoverQueueFiles(bool isEvent) {
     File source = LittleFS.open(path, "r");
 
     if (!source) {
+        Serial.printf("[OFFLINE] ERROR: recovery %s gagal membuka %s.\n", queueName(isEvent), path);
         return false;
     }
 
@@ -809,14 +830,15 @@ bool recoverQueueFiles(bool isEvent) {
     source.close();
 
     if (!success) {
-        Serial.println(
-            "[OFFLINE] ERROR: antrean rusak. File asli dipertahankan."
+        Serial.printf(
+            "[OFFLINE] ERROR: recovery %s menemukan record rusak/terlalu panjang; file asli dipertahankan.\n",
+            queueName(isEvent)
         );
-
         return false;
     }
 
     if (!needsRewrite) {
+        Serial.printf("[OFFLINE] Recovery %s OK (tidak perlu rewrite).\n", queueName(isEvent));
         return true;
     }
 
@@ -1040,46 +1062,114 @@ bool offlineStorageIsReady() {
 // INITIALIZATION
 // ------------------------------------------------------------
 
+// ------------------------------------------------------------
+// INITIALIZATION
+// ------------------------------------------------------------
+
 bool offlineStorageBegin() {
     storageReady = false;
 
     Serial.println();
     Serial.println("========== OFFLINE STORAGE INIT ==========");
 
-    // Jangan format otomatis karena bisa menghapus data antrean.
-    if (!LittleFS.begin(false)) {
-        Serial.println(
-            "[OFFLINE] ERROR: LittleFS gagal di-mount."
-        );
+    // --------------------------------------------------------
+    // STEP 1: MOUNT LITTLEFS
+    // --------------------------------------------------------
 
+    Serial.println("[OFFLINE] Step 1/3: mount LittleFS...");
+
+    if (!LittleFS.begin(false)) {
+
+        Serial.println("[OFFLINE] ERROR: mount LittleFS gagal.");
+
+#if LITTLEFS_RECOVERY_FORMAT == 1
+
+        // ----------------------------------------------------
+        // TEMPORARY RECOVERY MODE
+        // ----------------------------------------------------
+
+        Serial.println("[OFFLINE] RECOVERY MODE AKTIF.");
+        Serial.println("[OFFLINE] Data LittleFS lama akan dihapus.");
+        Serial.println("[OFFLINE] Melakukan format LittleFS...");
+
+        if (!LittleFS.format()) {
+            Serial.println("[OFFLINE] ERROR: format LittleFS gagal!");
+            Serial.println("[OFFLINE] Storage tetap disabled.");
+            return false;
+        }
+
+        Serial.println("[OFFLINE] Format LittleFS berhasil.");
+        Serial.println("[OFFLINE] Mount ulang LittleFS...");
+
+        if (!LittleFS.begin(false)) {
+            Serial.println("[OFFLINE] ERROR: mount setelah format gagal!");
+            Serial.println("[OFFLINE] Storage tetap disabled.");
+            return false;
+        }
+
+        Serial.println("[OFFLINE] Recovery LittleFS berhasil.");
+
+#else
+
+        // ----------------------------------------------------
+        // NORMAL MODE
+        // ----------------------------------------------------
+
+        Serial.println("[OFFLINE] Recovery format tidak aktif.");
+        Serial.println("[OFFLINE] Offline Storage disabled.");
         return false;
+
+#endif
     }
 
-    Serial.println(
-        "[OFFLINE] LittleFS berhasil di-mount."
+    // --------------------------------------------------------
+    // LITTLEFS MOUNTED
+    // --------------------------------------------------------
+
+    Serial.printf(
+        "[OFFLINE] LittleFS mounted. Total=%u bytes, Used=%u bytes, Free=%u bytes.\n",
+        (unsigned int)LittleFS.totalBytes(),
+        (unsigned int)LittleFS.usedBytes(),
+        (unsigned int)(
+            LittleFS.totalBytes() - LittleFS.usedBytes()
+        )
     );
+
+    // --------------------------------------------------------
+    // STEP 2: RECOVERY EVENT QUEUE
+    // --------------------------------------------------------
+
+    Serial.println("[OFFLINE] Step 2/3: recovery EVENT queue...");
 
     if (!recoverQueueFiles(true)) {
+        Serial.println(
+            "[OFFLINE] ERROR: recovery EVENT gagal. Storage belum READY."
+        );
+
         LittleFS.end();
         return false;
     }
+
+    // --------------------------------------------------------
+    // STEP 3: RECOVERY TELEMETRY QUEUE
+    // --------------------------------------------------------
+
+    Serial.println("[OFFLINE] Step 3/3: recovery TELEMETRY queue...");
 
     if (!recoverQueueFiles(false)) {
+        Serial.println(
+            "[OFFLINE] ERROR: recovery TELEMETRY gagal. Storage belum READY."
+        );
+
         LittleFS.end();
         return false;
     }
 
+    // --------------------------------------------------------
+    // STORAGE READY
+    // --------------------------------------------------------
+
     storageReady = true;
-
-    Serial.printf(
-        "[OFFLINE] Total: %u bytes\n",
-        (unsigned int)LittleFS.totalBytes()
-    );
-
-    Serial.printf(
-        "[OFFLINE] Digunakan: %u bytes\n",
-        (unsigned int)LittleFS.usedBytes()
-    );
 
     Serial.printf(
         "[OFFLINE] Event records: %u\n",
@@ -1091,9 +1181,7 @@ bool offlineStorageBegin() {
         (unsigned int)offlineStorageTelemetryCount()
     );
 
-    Serial.println(
-        "[OFFLINE] LittleFS READY."
-    );
+    Serial.println("[OFFLINE] LittleFS READY. Offline queue aktif.");
 
     return true;
 }

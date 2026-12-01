@@ -76,7 +76,7 @@
 // Jadwal menggunakan waktu RTC lokal (WIB).
 
 #define IRRIGATION_SCHEDULE_HOUR 23
-#define IRRIGATION_SCHEDULE_MINUTE 4
+#define IRRIGATION_SCHEDULE_MINUTE 16
 
 // Toleransi waktu eksekusi jadwal.
 // Controller harus memastikan jadwal tidak dieksekusi
