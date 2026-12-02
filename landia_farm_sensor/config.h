@@ -111,7 +111,7 @@
 // penyiraman sebelum jadwal tiba.
 
 #define SOIL_IRRIGATION_START_PERCENT 30.0f
-#define SOIL_IRRIGATION_STOP_PERCENT 85.0f
+#define SOIL_IRRIGATION_STOP_PERCENT 63.0f
 
 // =====================================================
 // WATER TANK SAFETY

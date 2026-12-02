@@ -1,3 +1,4 @@
+
 #include "soil_sensor.h"
 #include "config.h"
 
@@ -17,14 +18,21 @@ static constexpr unsigned long SOIL_SAMPLE_DELAY_US = 2000UL;
 // ADC CALIBRATION
 // =====================================================
 
-// Mapping sementara:
-// 4095 = kondisi kering
-// 0    = kondisi basah
+// Berdasarkan hasil pengujian sensor Landia Farm:
 //
-// Nilai ini belum merupakan kalibrasi final
-// untuk media tanam Landia Farm.
-static constexpr int SOIL_ADC_DRY_RAW = 4095;
-static constexpr int SOIL_ADC_WET_RAW = 0;
+// Udara terbuka       : sekitar 3300 ADC
+// Tanah kering        : sekitar 2800 - 3250 ADC
+// Tanah sangat basah  : sekitar 1030 - 1130 ADC
+// Sensor dicelup air  : sekitar 1280 ADC
+//
+// Kalibrasi menggunakan kondisi media tanam,
+// bukan kondisi sensor di udara.
+//
+// RAW tinggi = kering
+// RAW rendah = basah
+
+static constexpr int SOIL_ADC_DRY_RAW = 3200;
+static constexpr int SOIL_ADC_WET_RAW = 1100;
 
 // =====================================================
 // CALIBRATION VALIDATION
@@ -59,6 +67,7 @@ static int getMedianValue(int values[], uint8_t count) {
         for (uint8_t j = 0; j < count - i - 1; j++) {
             if (sortedValues[j] > sortedValues[j + 1]) {
                 const int temporary = sortedValues[j];
+
                 sortedValues[j] = sortedValues[j + 1];
                 sortedValues[j + 1] = temporary;
             }
@@ -73,28 +82,42 @@ static int getMedianValue(int values[], uint8_t count) {
 // =====================================================
 
 static float convertToMoisturePercent(int rawValue) {
-    if (!isValidSoilCalibration() ||
+    if (
+        !isValidSoilCalibration() ||
         rawValue < 0 ||
-        rawValue > 4095) {
+        rawValue > 4095
+    ) {
         return -1.0f;
     }
 
     const float denominator =
-        static_cast<float>(SOIL_ADC_DRY_RAW - SOIL_ADC_WET_RAW);
+        static_cast<float>(
+            SOIL_ADC_DRY_RAW - SOIL_ADC_WET_RAW
+        );
 
     if (denominator == 0.0f) {
         return -1.0f;
     }
 
+    // RAW ADC tinggi = kering.
+    // RAW ADC rendah = basah.
+    //
+    // Dry calibration = 0%
+    // Wet calibration = 100%
+
     float moisturePercent =
-        (static_cast<float>(SOIL_ADC_DRY_RAW - rawValue) /
-         denominator) * 100.0f;
+        (
+            static_cast<float>(
+                SOIL_ADC_DRY_RAW - rawValue
+            ) /
+            denominator
+        ) * 100.0f;
 
     if (!isfinite(moisturePercent)) {
         return -1.0f;
     }
 
-    // Batasi hasil ke rentang 0–100%.
+    // Batasi persentase ke rentang 0-100%.
     if (moisturePercent < 0.0f) {
         moisturePercent = 0.0f;
     } else if (moisturePercent > 100.0f) {
@@ -118,7 +141,7 @@ void soilInit() {
         Serial.println("[SOIL] ERROR: Invalid ADC calibration");
     } else {
         Serial.printf(
-            "[SOIL] Calibration: dry=%d, wet=%d\\n",
+            "[SOIL] Calibration: dry=%d, wet=%d\n",
             SOIL_ADC_DRY_RAW,
             SOIL_ADC_WET_RAW
         );
@@ -192,9 +215,11 @@ SoilData soilRead() {
     // 5. VALIDATE RESULT
     // -------------------------------------------------
 
-    if (!isfinite(moisturePercent) ||
+    if (
+        !isfinite(moisturePercent) ||
         moisturePercent < 0.0f ||
-        moisturePercent > 100.0f) {
+        moisturePercent > 100.0f
+    ) {
         Serial.println("[SOIL] ERROR: Invalid moisture percentage");
         return data;
     }

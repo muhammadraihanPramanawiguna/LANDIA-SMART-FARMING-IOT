@@ -622,10 +622,16 @@ flowStartupLogPrinted = false;
     );
 
     Serial.print(
-        "[IRRIGATION] Scheduled irrigation target: "
-    );
-    Serial.print(SOIL_IRRIGATION_STOP_PERCENT, 1);
-    Serial.println("% (soil below target starts watering)");
+    "[IRRIGATION] Irrigation start threshold: "
+);
+Serial.print(SOIL_IRRIGATION_START_PERCENT, 1);
+Serial.println("%");
+
+Serial.print(
+    "[IRRIGATION] Irrigation stop target: "
+);
+Serial.print(SOIL_IRRIGATION_STOP_PERCENT, 1);
+Serial.println("%");
 
     Serial.println(
         "[IRRIGATION] Automatic irrigation enabled"
