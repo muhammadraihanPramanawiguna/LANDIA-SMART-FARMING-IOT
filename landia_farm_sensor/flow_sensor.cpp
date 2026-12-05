@@ -50,6 +50,17 @@ static double totalLitres = 0.0;
 // Status validitas data.
 static bool flowDataValid = false;
 
+// Flow session tracker: setiap pulsa yang diterima ISR menandakan
+// turbin bergerak. Tidak memakai FLOW_MIN_DETECTED_LPM.
+static bool flowSessionActive = false;
+static unsigned long flowSessionStartMillis = 0;
+static unsigned long flowSessionLastPulseMillis = 0;
+static uint64_t flowSessionStartPulseCount = 0;
+static unsigned long lastCompletedDurationSeconds = 0;
+static float lastCompletedVolumeLitres = 0.0f;
+static bool completedSessionPending = false;
+static FlowSessionResult completedSessionResult = {};
+
 // ESP32 critical section untuk melindungi
 // akses variabel pulsa antara ISR dan program utama.
 static portMUX_TYPE flowMux =
@@ -253,6 +264,15 @@ void flowInit() {
     lastPersistMillis = lastFlowMillis;
 
     flowDataValid = false;
+
+    flowSessionActive = false;
+    flowSessionStartMillis = 0;
+    flowSessionLastPulseMillis = 0;
+    flowSessionStartPulseCount = 0;
+    lastCompletedDurationSeconds = 0;
+    lastCompletedVolumeLitres = 0.0f;
+    completedSessionPending = false;
+    completedSessionResult = {};
 
     // -------------------------------------------------
     // INITIALIZE NVS
@@ -463,6 +483,81 @@ void flowUpdate() {
         static_cast<double>(FLOW_CALIBRATION_FACTOR);
 
     // -------------------------------------------------
+    // FLOW SESSION TRACKING (PULSE-BASED)
+    // -------------------------------------------------
+    // Setiap interval pengukuran yang menerima minimal satu pulsa
+    // dianggap sebagai bukti turbin sedang berputar. Debit minimum
+    // tidak digunakan untuk menentukan awal/akhir sesi.
+    const unsigned long intervalStartMillis = currentMillis - elapsedMillis;
+
+    if (pulses > 0) {
+        if (!flowSessionActive) {
+            flowSessionActive = true;
+            flowSessionStartMillis = intervalStartMillis;
+            flowSessionStartPulseCount =
+                pulseSnapshot >= static_cast<uint64_t>(pulses)
+                    ? pulseSnapshot - static_cast<uint64_t>(pulses)
+                    : 0ULL;
+            Serial.println("[FLOW SESSION] Started: pulse detected");
+        }
+
+        // currentMillis adalah akhir interval saat pulsa ditemukan.
+        flowSessionLastPulseMillis = currentMillis;
+    } else if (
+        flowSessionActive &&
+        (currentMillis - flowSessionLastPulseMillis >=
+         FLOW_SESSION_STOP_GRACE_MS)
+    ) {
+        const unsigned long durationMs =
+            flowSessionLastPulseMillis - flowSessionStartMillis;
+        unsigned long durationSeconds = (durationMs + 999UL) / 1000UL;
+
+        const uint64_t sessionPulses =
+            pulseSnapshot >= flowSessionStartPulseCount
+                ? pulseSnapshot - flowSessionStartPulseCount
+                : 0ULL;
+        const float sessionVolumeLitres = static_cast<float>(
+            static_cast<double>(sessionPulses) /
+            static_cast<double>(FLOW_CALIBRATION_FACTOR)
+        );
+
+        // Satu atau beberapa pulsa dalam sesi singkat dapat menghasilkan
+        // durasi 0 detik karena resolusi waktu interval; tampilkan minimal 1 s.
+        if (durationSeconds == 0 && sessionPulses > 0) {
+            durationSeconds = 1;
+        }
+
+        if (
+            durationSeconds > 0 &&
+            isfinite(sessionVolumeLitres) &&
+            sessionVolumeLitres > 0.0f
+        ) {
+            completedSessionResult.durationSeconds = durationSeconds;
+            completedSessionResult.volumeLitres = sessionVolumeLitres;
+            completedSessionResult.startPulseCount = flowSessionStartPulseCount;
+            completedSessionResult.endPulseCount = pulseSnapshot;
+            completedSessionResult.valid = true;
+            completedSessionPending = true;
+
+            lastCompletedDurationSeconds = durationSeconds;
+            lastCompletedVolumeLitres = sessionVolumeLitres;
+
+            Serial.printf(
+                "[FLOW SESSION] Completed | duration=%lu s | volume=%.3f L\n",
+                durationSeconds,
+                sessionVolumeLitres
+            );
+        } else {
+            Serial.println("[FLOW SESSION] Session ignored: invalid/zero volume");
+        }
+
+        flowSessionActive = false;
+        flowSessionStartMillis = 0;
+        flowSessionLastPulseMillis = 0;
+        flowSessionStartPulseCount = 0;
+    }
+
+    // -------------------------------------------------
     // VALIDATE RESULT
     // -------------------------------------------------
 
@@ -537,9 +632,26 @@ FlowData flowRead() {
         data.totalCost = 0.0f;
     }
 
+    data.sessionActive = flowSessionActive;
+    data.currentSessionDurationSeconds = flowSessionActive
+        ? (millis() - flowSessionStartMillis) / 1000UL
+        : 0UL;
+    data.lastSessionDurationSeconds = lastCompletedDurationSeconds;
+    data.lastSessionVolumeLitres = lastCompletedVolumeLitres;
     data.valid = flowDataValid;
 
     return data;
+}
+
+bool flowTakeCompletedSession(FlowSessionResult &result) {
+    if (!completedSessionPending || !completedSessionResult.valid) {
+        return false;
+    }
+
+    result = completedSessionResult;
+    completedSessionResult = {};
+    completedSessionPending = false;
+    return true;
 }
 
 
@@ -577,6 +689,13 @@ void flowResetTotal() {
     totalLitres = 0.0;
 
     flowDataValid = false;
+
+    flowSessionActive = false;
+    flowSessionStartMillis = 0;
+    flowSessionLastPulseMillis = 0;
+    flowSessionStartPulseCount = 0;
+    completedSessionPending = false;
+    completedSessionResult = {};
 
     lastFlowMillis = millis();
 

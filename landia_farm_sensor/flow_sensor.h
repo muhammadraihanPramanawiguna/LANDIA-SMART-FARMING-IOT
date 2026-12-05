@@ -31,6 +31,21 @@ struct FlowData {
 
     // Validitas hasil pengukuran.
     bool valid;
+
+    // Status sesi aliran berdasarkan pulsa flow sensor.
+    bool sessionActive;
+    unsigned long currentSessionDurationSeconds;
+    unsigned long lastSessionDurationSeconds;
+    float lastSessionVolumeLitres;
+};
+
+// Hasil satu sesi aliran yang telah selesai.
+struct FlowSessionResult {
+    unsigned long durationSeconds;
+    float volumeLitres;
+    uint64_t startPulseCount;
+    uint64_t endPulseCount;
+    bool valid;
 };
 
 // =====================================================
@@ -42,6 +57,9 @@ void flowInit();
 void flowUpdate();
 
 FlowData flowRead();
+
+// Mengambil hasil sesi selesai tepat satu kali.
+bool flowTakeCompletedSession(FlowSessionResult &result);
 
 // =====================================================
 // TOTAL RESET

@@ -152,6 +152,10 @@
 // Landia Farm dengan pompa dan jalur aktual.
 #define FLOW_MIN_DETECTED_LPM 0.30f
 
+// Sesi aliran dianggap selesai setelah tidak ada pulsa selama 5 detik.
+// Ini hanya untuk pencatatan sesi, bukan untuk safety pompa.
+#define FLOW_SESSION_STOP_GRACE_MS 5000UL
+
 // =====================================================
 // FLOW SENSOR CALIBRATION
 // =====================================================

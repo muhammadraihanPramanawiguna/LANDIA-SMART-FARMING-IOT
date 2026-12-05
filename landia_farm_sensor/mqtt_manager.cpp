@@ -547,6 +547,65 @@ void enqueueIrrigationEvent(const char *event,
                   state);
 }
 
+void enqueueFlowSession(const FlowSessionResult &session,
+                        const RTCData &rtc) {
+    if (!storageReady || !session.valid ||
+        session.durationSeconds == 0 ||
+        !isfinite(session.volumeLitres) ||
+        session.volumeLitres <= 0.0f) {
+        Serial.println("[FLOW SESSION] Cannot queue invalid session.");
+        return;
+    }
+
+    JsonDocument document;
+    document["event"] = "flow_session_completed";
+    document["state"] = "completed";
+    document["flow_session_duration_seconds"] = session.durationSeconds;
+    document["flow_session_volume_liters"] = session.volumeLitres;
+    document["flow_session_start_pulse"] =
+        static_cast<unsigned long long>(session.startPulseCount);
+    document["flow_session_end_pulse"] =
+        static_cast<unsigned long long>(session.endPulseCount);
+
+    if (rtc.valid) {
+        document["year"] = rtc.year;
+        document["month"] = rtc.month;
+        document["day"] = rtc.day;
+        document["hour"] = rtc.hour;
+        document["minute"] = rtc.minute;
+        document["second"] = rtc.second;
+    }
+
+    char payload[EVENT_PAYLOAD_SIZE];
+    const size_t length = serializeJson(document, payload, sizeof(payload));
+    if (length == 0 || length >= sizeof(payload)) {
+        Serial.println("[FLOW SESSION] Failed to serialize session.");
+        return;
+    }
+    payload[length] = '\0';
+
+    char recordId[41];
+    if (!offlineStorageGenerateRecordId(recordId, sizeof(recordId))) {
+        Serial.println("[FLOW SESSION] Failed to generate record ID.");
+        return;
+    }
+
+    // Antrean lokal dipertahankan sampai PUBACK QoS 1 diterima.
+    if (!offlineStorageEnqueue(
+            recordId,
+            "landia/flow/session",
+            payload,
+            true)) {
+        Serial.println("[FLOW SESSION] Failed to store session in LittleFS.");
+        return;
+    }
+
+    Serial.printf("[FLOW SESSION] Queued | %lu s | %.3f L | id=%s\n",
+                  session.durationSeconds,
+                  session.volumeLitres,
+                  recordId);
+}
+
 } // namespace
 
 // ============================================================
@@ -695,4 +754,9 @@ void mqttPublishIrrigationEvent(const char *event,
                                const char *state,
                                const RTCData &rtc) {
     enqueueIrrigationEvent(event, state, rtc);
+}
+
+void mqttPublishFlowSession(const FlowSessionResult &session,
+                            const RTCData &rtc) {
+    enqueueFlowSession(session, rtc);
 }

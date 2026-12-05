@@ -35,4 +35,10 @@ void mqttPublishIrrigationEvent(
     const RTCData &rtc
 );
 
+// Simpan hasil sesi flow ke LittleFS sebelum dikirim melalui MQTT.
+void mqttPublishFlowSession(
+    const FlowSessionResult &session,
+    const RTCData &rtc
+);
+
 #endif // MQTT_MANAGER_H

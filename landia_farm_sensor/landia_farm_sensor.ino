@@ -256,6 +256,17 @@ void loop() {
     if (schedulerFlow()) {
         flowUpdate();
         flowData = flowRead();
+
+        // Sesi manual maupun otomatis terdeteksi dari pulsa ZJ-S201.
+        // Hasil sesi masuk LittleFS sebelum dikirim, sehingga aman saat offline.
+        FlowSessionResult completedFlowSession = {};
+        if (flowTakeCompletedSession(completedFlowSession)) {
+            RTCData flowSessionRtc = rtcRead();
+            if (flowSessionRtc.valid) {
+                rtcData = flowSessionRtc;
+            }
+            mqttPublishFlowSession(completedFlowSession, rtcData);
+        }
     }
 
     // =================================================
