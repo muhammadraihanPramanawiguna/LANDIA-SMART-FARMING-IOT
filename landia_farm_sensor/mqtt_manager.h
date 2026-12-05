@@ -27,7 +27,8 @@ void mqttPublishTelemetry(
     const RTCData &rtc
 );
 
-// Event irigasi masih disimpan lokal sampai schema event server dikonfirmasi.
+// Event irigasi diantrekan di LittleFS, dikirim sebagai telemetry JSON,
+// lalu dihapus hanya setelah PUBACK QoS 1 yang sesuai diterima.
 void mqttPublishIrrigationEvent(
     const char *event,
     const char *state,

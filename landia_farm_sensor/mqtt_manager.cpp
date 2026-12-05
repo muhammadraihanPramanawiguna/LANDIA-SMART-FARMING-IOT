@@ -399,10 +399,10 @@ void processAckTimeout() {
 }
 
 // ------------------------------------------------------------
-// SEND ONE QUEUED TELEMETRY RECORD
+// SEND ONE QUEUED RECORD (EVENT PRIORITY, THEN TELEMETRY)
 // ------------------------------------------------------------
 
-void publishOneQueuedTelemetry() {
+void publishOneQueuedRecord() {
     if (!mqttClient.connected() ||
         !storageReady ||
         inFlightPacketId != 0) {
@@ -417,31 +417,48 @@ void publishOneQueuedTelemetry() {
 
     OfflineRecord record;
 
-    if (!offlineStoragePeekTelemetry(record)) {
-        return;
-    }
-
-    if (record.isEvent) {
-        Serial.println("[MQTT] Event record detected in telemetry queue. "
-                       "Publish stopped to protect event data.");
+    // Event diprioritaskan agar antrean event tidak tertahan.
+    // Jika event queue kosong, legacy peek melanjutkan ke telemetry.
+    // Jika event queue rusak/tidak dapat dibaca, peek akan berhenti
+    // dan tidak melompati event untuk menjaga urutan serta integritas data.
+    if (!offlineStoragePeek(record)) {
         return;
     }
 
     char normalizedPayload[TELEMETRY_PAYLOAD_SIZE];
+    const char *payloadToPublish = nullptr;
 
-    if (!normalizeTelemetryPayload(
-            record,
-            normalizedPayload,
-            sizeof(normalizedPayload))) {
-        // Record malformed/unknown tetap disimpan untuk investigasi.
-        return;
+    if (record.isEvent) {
+        // Payload event sudah berupa JSON telemetry (event, state,
+        // timestamp RTC). Kirim melalui topic telemetry ThingsBoard
+        // yang sama agar key event tersimpan sebagai telemetry device.
+        if (record.payload.length() == 0 ||
+            record.payload.length() >= sizeof(normalizedPayload)) {
+            Serial.printf(
+                "[EVENT] Invalid/oversized event payload. Retaining record: %s\n",
+                record.recordId.c_str()
+            );
+            return;
+        }
+
+        payloadToPublish = record.payload.c_str();
+    } else {
+        if (!normalizeTelemetryPayload(
+                record,
+                normalizedPayload,
+                sizeof(normalizedPayload))) {
+            // Record malformed/unknown tetap disimpan untuk investigasi.
+            return;
+        }
+
+        payloadToPublish = normalizedPayload;
     }
 
     const uint16_t packetId = mqttClient.publish(
         TELEMETRY_TOPIC,
         THINGSBOARD_MQTT_QOS,
         false,
-        normalizedPayload
+        payloadToPublish
     );
 
     if (packetId == 0) {
@@ -455,7 +472,8 @@ void publishOneQueuedTelemetry() {
     inFlightStartedAt = now;
     lastBacklogSend = now;
 
-    Serial.printf("[MQTT] Publish started. packetId=%u | record=%s\n",
+    Serial.printf("[MQTT] %s publish started. packetId=%u | record=%s\n",
+                  record.isEvent ? "EVENT" : "TELEMETRY",
                   packetId,
                   record.recordId.c_str());
 }
@@ -511,7 +529,9 @@ void enqueueIrrigationEvent(const char *event,
         return;
     }
 
-    // Event masih disimpan lokal. Topic/schema belum dikonfirmasi.
+    // Event disimpan lokal dan akan dikirim sebagai telemetry JSON
+    // melalui topic ThingsBoard yang dikonfigurasi. Record baru dihapus
+    // setelah PUBACK QoS 1 yang cocok diterima.
     if (!offlineStorageEnqueue(
             recordId,
             "landia/irrigation/event",
@@ -637,7 +657,8 @@ void mqttUpdate() {
     processAckTimeout();
 
     // Publish maksimum satu record sekaligus.
-    publishOneQueuedTelemetry();
+    // Event diprioritaskan, lalu telemetry. Semua record menunggu PUBACK.
+    publishOneQueuedRecord();
 }
 
 bool mqttIsConnected() {
